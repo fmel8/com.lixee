@@ -1730,11 +1730,18 @@ Device.prototype._computeDailyCost = function(priceOption, state, indexes, setti
 // Le calcul se fait par différence d'index depuis le dernier passage de minuit (heure locale
 // du Homey), registre par registre: c'est exact et insensible aux redémarrages de l'app.
 // `indexes` contient les index bruts en Wh collectés dans l'intervalle metering.
-Device.prototype._updateDailyCost = async function(indexes) {
+Device.prototype._updateDailyCost = async function(rawIndexes) {
   try {
     // Valorisation par index fournisseur sans index lus (lecture en échec sur ce relevé): on garde
     // les dernières valeurs plutôt que de compter la journée à l'abonnement seul
-    if (this._costOption() === 'STANDARD' && !Object.keys(indexes).some(k => /^f\d\d$/.test(k))) return;
+    if (this._costOption() === 'STANDARD' && !Object.keys(rawIndexes).some(k => /^f\d\d$/.test(k))) return;
+
+    // Relevé erroné (index nul, en recul, en hausse impossible): on garde la dernière valeur fiable
+    let state = this._costState || await this.getStoreValue('cost_state');
+    if (!this._indexMemory) this._indexMemory = {};
+    const indexes = Tariff.trustedIndexes(this._indexMemory, rawIndexes, state && state.baseline, Date.now());
+    const rejected = Object.keys(rawIndexes).filter(k => rawIndexes[k] > 0 && rawIndexes[k] !== indexes[k]);
+    if (rejected.length) this.log(`[COST] Index aberrant ignoré: ${rejected.map(k => `${k}=${rawIndexes[k]}`).join(', ')}`);
 
     // Derniers index connus, utilisés par resetDailyCost() qui est appelé hors de cet intervalle
     this._lastIndexes = indexes;
@@ -1746,8 +1753,6 @@ Device.prototype._updateDailyCost = async function(indexes) {
     // index (EASF01..EASF10) au lieu de passer par l'option tarifaire: exact pour toute offre.
     const priceOption = this._costOption(settings);
     const dayKey = Tariff.localDayKey(new Date(), this.homey.clock.getTimezone());
-
-    let state = this._costState || await this.getStoreValue('cost_state');
 
     if (!state || !state.day || !state.baseline) {
       // Premier relevé (ou store vide): on pose la référence sur les index courants
