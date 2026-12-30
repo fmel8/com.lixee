@@ -1753,8 +1753,28 @@ Device.prototype._computeDailyCost = function(priceOption, state, indexes, setti
 // Le calcul se fait par différence d'index depuis le dernier passage de minuit (heure locale
 // du Homey), registre par registre: c'est exact et insensible aux redémarrages de l'app.
 // `indexes` contient les index bruts en Wh collectés dans l'intervalle metering.
+// VERSION DE TEST UNIQUEMENT: retire du cumul de décembre 2026 le coût erroné du 29/12
+// (9447,29 € au lieu de 5,34 €). Sans effet une fois la correction faite.
+Device.prototype._repairDecember2026 = async function() {
+  if (this._decemberRepaired) return;
+  this._decemberRepaired = true;
+  const fix = v => Math.round((v - 9447.29 + 5.34) * 100) / 100;
+  const month = await this.getStoreValue('month_cost_state');
+  if (month && month.month === '2026-12' && month.closed > 9000) {
+    this._monthState = { ...month, closed: fix(month.closed) };
+    await this.setStoreValue('month_cost_state', this._monthState);
+    this.log(`[COST] Cumul de décembre réparé: ${month.closed} -> ${this._monthState.closed}`);
+  }
+  for (const c of ['measure_yesterday_cost_capability', 'measure_last_month_cost_capability']) {
+    const v = this.hasCapability(c) ? this.getCapabilityValue(c) : null;
+    if (Number.isFinite(v) && v > 9000) await this.setCapabilityValue(c, fix(v));
+  }
+};
+
 Device.prototype._updateDailyCost = async function(rawIndexes) {
   try {
+    await this._repairDecember2026();
+
     // Valorisation par index fournisseur sans index lus (lecture en échec sur ce relevé): on garde
     // les dernières valeurs plutôt que de compter la journée à l'abonnement seul
     if (this._costOption() === 'STANDARD' && !Object.keys(rawIndexes).some(k => /^f\d\d$/.test(k))) return;
